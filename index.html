@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Transactie Categoriseerder</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #f0f4f8; /* Zachte achtergrondkleur */
+            color: #1f2937;
+        }
+        .container {
+            max-width: 600px;
+        }
+        .card {
+            background: linear-gradient(145deg, #ffffff, #f0f4f8);
+            border-radius: 1.5rem;
+            box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.1), 0 4px 12px -2px rgba(0, 0, 0, 0.05);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+            position: relative;
+            transform-style: preserve-3d;
+            cursor: grab;
+            user-select: none;
+            will-change: transform;
+            perspective: 1000px;
+            border: 1px solid rgba(229, 231, 235, 0.5);
+        }
+        .card:active {
+            cursor: grabbing;
+        }
+        .like-icon, .dislike-icon {
+            font-size: 2.5rem;
+            position: absolute;
+            top: 2rem;
+            transition: opacity 0.3s ease;
+            opacity: 0;
+            z-index: 10;
+        }
+        .like-icon {
+            right: 2rem;
+            color: #22c55e;
+            transform: rotate(-15deg);
+        }
+        .dislike-icon {
+            left: 2rem;
+            color: #ef4444;
+            transform: rotate(15deg);
+        }
+        .button-icon {
+            transition: transform 0.2s ease-in-out;
+        }
+        #pick-button:hover .button-icon {
+            transform: scale(1.1);
+        }
+        #skip-button:hover .button-icon {
+            transform: scale(1.1);
+        }
+        #upload-button {
+            transition: all 0.2s ease-in-out;
+        }
+        #upload-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3);
+        }
+        .stack-card {
+            filter: blur(1px);
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div id="auth-status" class="mb-4 text-sm text-center text-gray-500">Inloggen...</div>
+
+    <div class="container flex flex-col items-center space-y-6 w-full">
+        <h1 class="text-4xl font-extrabold mb-4 text-gray-800 text-center drop-shadow-sm">Transactie Categoriseerder</h1>
+        
+        <div id="card-container" class="relative w-full max-w-sm min-h-96 hidden">
+            <!-- Cards will be dynamically added here -->
+        </div>
+
+        <div id="controls" class="flex space-x-6 mt-8 hidden">
+            <button id="pick-button" class="flex-1 px-6 py-3 bg-blue-500 text-white rounded-full font-semibold shadow-md hover:bg-blue-600 transition-colors transform hover:scale-105">Categoriseer</button>
+            <button id="skip-button" class="flex-1 px-6 py-3 bg-gray-300 text-gray-800 rounded-full font-semibold shadow-md hover:bg-gray-400 transition-colors transform hover:scale-105">Overslaan</button>
+        </div>
+
+        <div id="modal" class="fixed inset-0 bg-gray-900 bg-opacity-70 backdrop-blur-sm hidden items-center justify-center z-50 transition-opacity duration-300">
+            <div class="bg-white p-8 rounded-2xl shadow-xl w-full max-w-sm transform scale-95 transition-transform duration-300">
+                <h2 class="text-2xl font-bold mb-4 text-center text-gray-800">Kies Categorie</h2>
+                <ul id="category-list" class="space-y-3">
+                    <!-- Categories will be added here -->
+                </ul>
+                <div class="flex justify-end mt-6">
+                    <button id="close-modal-button" class="px-4 py-2 bg-gray-200 text-gray-800 rounded-lg font-semibold hover:bg-gray-300 transition-colors">Annuleren</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="upload-section" class="flex flex-col items-center p-6 bg-white rounded-2xl shadow-xl w-full max-w-sm space-y-4">
+            <h2 class="text-2xl font-bold text-center">Upload Bestanden</h2>
+            <p class="text-gray-600 text-center text-sm">Upload een CSV-bestand van je banktransacties.</p>
+            <input type="file" id="file-input" accept=".csv" class="hidden">
+            <button id="upload-button" class="px-6 py-3 bg-blue-500 text-white rounded-full font-semibold shadow-md hover:bg-blue-600 transition-colors">Selecteer CSV-bestand</button>
+            <div id="message" class="text-red-500 mt-2 hidden"></div>
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, doc, setDoc, query, where, getDocs, onSnapshot, getDoc, updateDoc, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getStorage, ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
+
+        // Global variables provided by the Canvas environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // --- Firebase Initialization and Authentication ---
+        let app, db, auth, storage;
+        let userId = 'anonymous';
+
+        const authStatus = document.getElementById('auth-status');
+        const uploadSection = document.getElementById('upload-section');
+        const messageEl = document.getElementById('message');
+        const cardContainer = document.getElementById('card-container');
+        const controls = document.getElementById('controls');
+
+        if (firebaseConfig) {
+            app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+            storage = getStorage(app);
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    authStatus.textContent = `Ingelogd als: ${userId}`;
+                    initApp();
+                } else {
+                    authStatus.textContent = 'Niet ingelogd.';
+                }
+            });
+
+            const signIn = async () => {
+                try {
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (error) {
+                    console.error("Firebase authenticatie mislukt:", error);
+                    authStatus.textContent = 'Fout bij inloggen.';
+                }
+            };
+            signIn();
+        } else {
+            authStatus.textContent = 'Firebase configuratie niet gevonden.';
+        }
+
+        // --- Global State and Logic ---
+        let transactions = [];
+        let cardIndex = 0;
+        const categories = ['Wonen', 'Boodschappen', 'Vervoer', 'Abonnementen', 'Hobby\'s', 'Sparen', 'Inkomsten', 'Overig'];
+        const pickButton = document.getElementById('pick-button');
+        const skipButton = document.getElementById('skip-button');
+        const modal = document.getElementById('modal');
+        const categoryList = document.getElementById('category-list');
+        const closeModalButton = document.getElementById('close-modal-button');
+        const fileInput = document.getElementById('file-input');
+        const uploadButton = document.getElementById('upload-button');
+
+        // --- Data Fetching and Parsing ---
+        const initApp = async () => {
+            const uploadedFileRef = doc(db, `/artifacts/${appId}/users/${userId}/transactions/uploaded_file_info`);
+            const docSnap = await getDoc(uploadedFileRef);
+
+            if (docSnap.exists()) {
+                const data = docSnap.data();
+                if (data && data.transactions) {
+                    transactions = data.transactions;
+                    showNextCard();
+                    uploadSection.classList.add('hidden');
+                    cardContainer.classList.remove('hidden');
+                    controls.classList.remove('hidden');
+                } else {
+                    uploadSection.classList.remove('hidden');
+                    cardContainer.classList.add('hidden');
+                    controls.classList.add('hidden');
+                }
+            } else {
+                uploadSection.classList.remove('hidden');
+                cardContainer.classList.add('hidden');
+                controls.classList.add('hidden');
+            }
+        };
+
+        const parseCSV = (text) => {
+            const lines = text.split('\n');
+            const result = [];
+            const headers = lines[0].split(';').map(h => h.trim().replace(/^"|"$/g, ''));
+            
+            for (let i = 1; i < lines.length; i++) {
+                const currentline = lines[i].split(';');
+                if (currentline.length === headers.length) {
+                    const obj = {};
+                    for (let j = 0; j < headers.length; j++) {
+                        obj[headers[j]] = currentline[j].trim().replace(/^"|"$/g, '');
+                    }
+                    if (obj['Bedrag (EUR)']) {
+                        result.push(obj);
+                    }
+                }
+            }
+            return result;
+        };
+
+        const handleFileUpload = async (event) => {
+            const file = event.target.files[0];
+            if (!file) {
+                showMessage('Geen bestand geselecteerd.', 'red');
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const csvData = e.target.result;
+                const parsedTransactions = parseCSV(csvData);
+                
+                if (parsedTransactions.length > 0) {
+                    transactions = parsedTransactions.reverse();
+                    
+                    try {
+                        const fileInfoRef = doc(db, `/artifacts/${appId}/users/${userId}/transactions/uploaded_file_info`);
+                        await setDoc(fileInfoRef, {
+                            fileName: file.name,
+                            uploadDate: new Date(),
+                            transactions: transactions
+                        });
+                        console.log("Transacties opgeslagen in Firestore.");
+                        uploadSection.classList.add('hidden');
+                        cardContainer.classList.remove('hidden');
+                        controls.classList.remove('hidden');
+                        showNextCard();
+                    } catch (error) {
+                        console.error("Fout bij opslaan in Firestore:", error);
+                        showMessage('Fout bij het opslaan van de transacties.', 'red');
+                    }
+                } else {
+                    showMessage('Ongeldig of leeg CSV-bestand.', 'red');
+                }
+            };
+            reader.readAsText(file);
+        };
+
+        const showMessage = (msg, color) => {
+            messageEl.textContent = msg;
+            messageEl.className = `text-${color}-500 mt-2`;
+            messageEl.classList.remove('hidden');
+        };
+
+        // --- Card UI and Interactions ---
+        let currentCard = null;
+        let isAnimating = false;
+        
+        const createCard = (transaction) => {
+            const card = document.createElement('div');
+            card.className = 'card absolute w-full max-w-sm p-6 space-y-4';
+            card.innerHTML = `
+                <div class="space-y-2">
+                    <p class="text-sm text-gray-500 font-semibold">${transaction['Datum']}</p>
+                    <p class="text-gray-900 font-bold text-xl">${transaction['Naam / Omschrijving']}</p>
+                </div>
+                <div class="flex-grow flex items-center justify-center py-4">
+                    <p class="text-4xl font-extrabold text-center ${parseFloat(transaction['Bedrag (EUR)'].replace(',', '.')) < 0 ? 'text-red-500' : 'text-green-500'}">
+                        ${transaction['Af Bij'] === 'Af' ? '-' : ''}€ ${transaction['Bedrag (EUR)']}
+                    </p>
+                </div>
+                <div class="text-xs text-gray-500">
+                    <p class="truncate">Omschrijving: ${transaction['Mededelingen']}</p>
+                    <p>Tegenrekening: ${transaction['Tegenrekening']}</p>
+                </div>
+                <div class="like-icon hidden">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-16 w-16">
+                        <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-3.376-1.353 10.363 10.363 0 01-2.466-1.8.524.524 0 00-.404-.007 2.147 2.147 0 00-1.815 1.554.75.75 0 01-.738.541.75.75 0 01-.682-.77l-.027-.143c-.075-.386-.239-.773-.42-1.15a11.077 11.077 0 01-1.876-2.025.752.752 0 00-.2-.224 2.14 2.14 0 01-1.272-1.748.75.75 0 01.371-.787 2.083 2.083 0 011.666-.233c.376.074.743.208 1.096.39.294.156.59.324.887.49.117.065.231.144.348.223.475.326.96.657 1.455.981.82.548 1.662 1.087 2.513 1.62.138.09.278.17.42.24.794.417 1.589.843 2.395 1.259.183.093.364.19.55.281.428.21.85.44 1.28.65.26.13.513.275.77.402.13.062.257.13.38.196a.75.75 0 00.75-.436 1.87 1.87 0 00-.063-.591.752.752 0 01-.198-.448c.026-.145.093-.292.193-.429.288-.387.625-.79.947-1.2.628-.809 1.226-1.66 1.776-2.551.488-.803.9-1.665 1.258-2.555a.75.75 0 01.597-.472c.452.052.9.11 1.35.176.38.056.76.103 1.14.155a.75.75 0 00.72-.888c-.023-.19-.074-.378-.15-.558a2.13 2.13 0 00-1.876-1.127.75.75 0 01-.722-.515c-.217-1.189-.533-2.316-.927-3.376-.44-1.18-.946-2.288-1.503-3.328a.75.75 0 00-.73-.418c-1.396.17-2.731.428-4.004.764-1.312.345-2.585.756-3.805 1.233a.75.75 0 00-.395.402 1.947 1.947 0 00-.518.736c-.052.17-.1.341-.144.512a.75.75 0 01-.73.493zM12 21a9 9 0 100-18 9 9 0 000 18z" />
+                    </svg>
+                </div>
+                <div class="dislike-icon hidden">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-16 w-16">
+                        <path fill-rule="evenodd" d="M5.47 5.47a.75.75 0 011.06 0L12 10.94l5.47-5.47a.75.75 0 111.06 1.06L13.06 12l5.47 5.47a.75.75 0 11-1.06 1.06L12 13.06l-5.47 5.47a.75.75 0 01-1.06-1.06L10.94 12 5.47 6.53a.75.75 0 010-1.06z" clip-rule="evenodd" />
+                    </svg>
+                </div>
+            `;
+            return card;
+        };
+
+        const showNextCard = () => {
+            if (isAnimating) return;
+            
+            cardContainer.innerHTML = '';
+            
+            if (cardIndex < transactions.length) {
+                const nextTransaction = transactions[cardIndex];
+                const newCard = createCard(nextTransaction);
+                newCard.classList.add('transition-all', 'duration-500', 'ease-in-out');
+                
+                cardContainer.appendChild(newCard);
+                currentCard = newCard;
+                
+                setTimeout(() => {
+                    newCard.style.transform = 'translateY(0) scale(1)';
+                    newCard.style.opacity = '1';
+                    attachCardListeners(newCard);
+                }, 50);
+
+                if (cardIndex + 1 < transactions.length) {
+                    const stackCard = createCard(transactions[cardIndex + 1]);
+                    stackCard.classList.add('stack-card');
+                    stackCard.style.transform = 'translateY(10px) scale(0.95)';
+                    stackCard.style.opacity = '0.5';
+                    stackCard.style.zIndex = '-1';
+                    cardContainer.appendChild(stackCard);
+                }
+
+            } else {
+                cardContainer.innerHTML = '<div class="text-center text-gray-500 text-lg mt-16">Alle transacties zijn gecategoriseerd!</div>';
+                pickButton.style.display = 'none';
+                skipButton.style.display = 'none';
+            }
+        };
+
+        const attachCardListeners = (card) => {
+            let startX, dx;
+            let isDragging = false;
+            
+            const onPointerDown = (e) => {
+                isDragging = true;
+                startX = e.clientX || e.touches[0].clientX;
+                card.style.transition = 'none';
+                card.classList.add('cursor-grabbing');
+            };
+
+            const onPointerMove = (e) => {
+                if (!isDragging) return;
+                const currentX = e.clientX || e.touches[0].clientX;
+                dx = currentX - startX;
+                card.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`;
+                
+                const likeIcon = card.querySelector('.like-icon');
+                const dislikeIcon = card.querySelector('.dislike-icon');
+                
+                likeIcon.style.opacity = dx > 50 ? '1' : '0';
+                dislikeIcon.style.opacity = dx < -50 ? '1' : '0';
+            };
+            
+            const onPointerUp = () => {
+                if (!isDragging) return;
+                isDragging = false;
+                card.style.transition = 'transform 0.3s ease, opacity 0.3s ease';
+                card.classList.remove('cursor-grabbing');
+
+                const threshold = 100;
+                if (dx > threshold) {
+                    handleSwipeRight();
+                } else if (dx < -threshold) {
+                    handleSwipeLeft();
+                } else {
+                    card.style.transform = '';
+                }
+                dx = 0;
+            };
+
+            card.addEventListener('mousedown', onPointerDown);
+            document.addEventListener('mousemove', onPointerMove);
+            document.addEventListener('mouseup', onPointerUp);
+
+            card.addEventListener('touchstart', onPointerDown);
+            document.addEventListener('touchmove', onPointerMove);
+            document.addEventListener('touchend', onPointerUp);
+        };
+
+        const handleSwipeLeft = () => {
+            if (isAnimating) return;
+            isAnimating = true;
+            
+            const card = currentCard;
+            card.style.transform = 'translateX(-500px) rotate(-30deg)';
+            card.style.opacity = '0';
+            
+            setTimeout(() => {
+                cardIndex++;
+                showNextCard();
+                isAnimating = false;
+            }, 300);
+        };
+
+        const handleSwipeRight = () => {
+            if (isAnimating) return;
+            isAnimating = true;
+
+            const card = currentCard;
+            card.style.transform = 'translateX(500px) rotate(30deg)';
+            card.style.opacity = '0';
+            
+            setTimeout(() => {
+                isAnimating = false;
+                showCategoryModal();
+            }, 300);
+        };
+
+        const showCategoryModal = () => {
+            modal.style.opacity = '0';
+            modal.classList.remove('hidden');
+            setTimeout(() => {
+                modal.style.opacity = '1';
+                modal.querySelector('div').style.transform = 'scale(1)';
+            }, 10);
+            
+            categoryList.innerHTML = '';
+            categories.forEach(category => {
+                const li = document.createElement('li');
+                li.className = 'bg-gray-100 p-4 rounded-lg font-semibold cursor-pointer hover:bg-gray-200 transition-colors text-center';
+                li.textContent = category;
+                li.onclick = () => {
+                    assignCategory(category);
+                    modal.classList.add('hidden');
+                };
+                categoryList.appendChild(li);
+            });
+        };
+
+        const assignCategory = async (category) => {
+            const currentTransaction = transactions[cardIndex];
+            const transactionWithCategory = { ...currentTransaction,
+                'Categorie': category
+            };
+            
+            try {
+                const categoryCollection = collection(db, `/artifacts/${appId}/users/${userId}/categories/${category}/transactions`);
+                await addDoc(categoryCollection, transactionWithCategory);
+                console.log(`Transactie gecategoriseerd als: ${category}`);
+
+                cardIndex++;
+                showNextCard();
+            } catch (error) {
+                console.error("Fout bij het opslaan van de gecategoriseerde transactie:", error);
+            }
+        };
+
+        // --- Event Listeners ---
+        pickButton.addEventListener('click', () => {
+            if (currentCard) {
+                handleSwipeRight();
+            }
+        });
+        
+        skipButton.addEventListener('click', () => {
+            if (currentCard) {
+                handleSwipeLeft();
+            }
+        });
+
+        closeModalButton.addEventListener('click', () => {
+            modal.style.opacity = '0';
+            modal.querySelector('div').style.transform = 'scale(0.95)';
+            setTimeout(() => {
+                modal.classList.add('hidden');
+            }, 300);
+            cardIndex++;
+            showNextCard();
+        });
+
+        uploadButton.addEventListener('click', () => {
+            fileInput.click();
+        });
+
+        fileInput.addEventListener('change', handleFileUpload);
+        
+        window.addEventListener('load', () => {
+            // Initial animation for the upload section
+            uploadSection.style.transition = 'transform 0.5s ease-out, opacity 0.5s ease-out';
+            uploadSection.style.transform = 'translateY(0)';
+            uploadSection.style.opacity = '1';
+        });
+
+    </script>
+</body>
+</html>
